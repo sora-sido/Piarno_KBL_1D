@@ -980,3 +980,22 @@ html, body {
 }
 
 
+
+/* ドラムモード */
+.drum-mode-btn { font-size: 16px; }
+.drum-mode-btn.active { border-color: #ffd740; box-shadow: 0 0 8px rgba(255, 215, 64, 0.6); }
+.drum-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  background: rgba(20, 20, 20, 0.85);
+  border: 1px solid #333333;
+  border-radius: 8px;
+  color: #ffffff;
+  font-size: 14px;
+  z-index: 20;
+  white-space: nowrap;
+}
+.drum-badge.hidden { display: none; }

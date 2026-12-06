@@ -70,6 +70,9 @@
           </svg>
         </button>
 
+        <!-- ドラムモード切替（タップで OFF→A入門→B標準→Cフル） -->
+        <button id="drum-mode-btn" class="ctrl-circle-btn drum-mode-btn" aria-label="ドラムモード切替" title="ドラムモード切替">🥁</button>
+
         <!-- 楽曲選択丸ボタン＆ポップアップメニュー -->
         <div class="song-select-container">
           <button id="song-select-btn" class="ctrl-circle-btn song-select-btn" aria-label="楽曲選択" title="楽曲選択">♪</button>
@@ -80,6 +83,8 @@
           </div>
         </div>
       </div>
+
+      <div id="drum-badge" class="drum-badge hidden"></div>
 
       <!-- カウントダウンオーバーレイ（3・2・1・START!） -->
       <div id="countdown-overlay" class="countdown-overlay hidden">

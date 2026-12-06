@@ -8,6 +8,7 @@
 
 import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import * as Tone from "tone";
+import { DrumDetector, DrumEngine, DRUM_PARTS, DRUM_PRESETS, DRUM_PRESET_ORDER } from "./drum.js";
 
 // DOM要素
 const video = document.getElementById("webcam");
@@ -2490,6 +2491,109 @@ function selectRightHandLandmarks(results) {
   return leftmostHand;
 }
 
+// ===== ドラムモード（右手の指ごとにドラムパーツを割り当て） =====
+let drumPresetKey = null; // null=ピアノ(通常) / "A" / "B" / "C"
+let drumNeedSnap = true;
+const drumFlash = {};
+const drumEngine = new DrumEngine(() => ensureAudioContext());
+const drumDetector = new DrumDetector({});
+
+function drumThresholds() {
+  const th = {};
+  for (const key of Object.keys(FINGER_CONFIGS)) {
+    const m = fingerThresholdModels[key];
+    th[key] = { hitRy: m.hitRy, liftRy: m.liftRy, vyTh: FINGER_VY_THRESHOLDS[key] || 200 };
+  }
+  return th;
+}
+
+export function setDrumPreset(key) {
+  drumPresetKey = key && DRUM_PRESETS[key] ? key : null;
+  drumNeedSnap = true;
+  drumDetector.reset();
+  drumDetector.th = drumThresholds();
+  const badge = document.getElementById("drum-badge");
+  if (badge) {
+    if (drumPresetKey) {
+      const map = DRUM_PRESETS[drumPresetKey].map;
+      badge.textContent = `🥁 ${DRUM_PRESETS[drumPresetKey].name}　` +
+        Object.entries(map).map(([f, p]) => `${FINGER_NAMES[f]}=${DRUM_PARTS[p].label}`).join(" / ");
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+  }
+  const btn = document.getElementById("drum-mode-btn");
+  if (btn) btn.classList.toggle("active", !!drumPresetKey);
+  console.log(`[DRUM] モード: ${drumPresetKey || "OFF(ピアノ)"}`);
+}
+
+export function cycleDrumPreset() {
+  const order = [null, ...DRUM_PRESET_ORDER];
+  setDrumPreset(order[(order.indexOf(drumPresetKey) + 1) % order.length]);
+}
+
+/**
+ * ドラムモード1フレーム処理: 全関節を平滑化 → 指ごとに打鍵判定 → 発音 → 指先マーカー描画
+ */
+function processDrumFrame(landmarks, hasHands, isReacquired, now, width, height) {
+  const pool = smoothedLandmarksPool;
+  for (let i = 0; i < 21; i++) {
+    if (hasHands && (isReacquired || drumNeedSnap)) {
+      landmarkFilters[i].snap(landmarks[i].x * width, landmarks[i].y * height, now, pool[i]);
+    } else if (hasHands) {
+      landmarkFilters[i].filter(landmarks[i].x * width, landmarks[i].y * height, now, pool[i]);
+    } else {
+      landmarkFilters[i].filter(pool[i].x, pool[i].y, now, pool[i]); // 一時ロスト中は直前座標で空回し
+    }
+  }
+  if (hasHands) {
+    drumNeedSnap = false;
+    hasValidSmoothedLandmarks = true;
+  }
+  lastFilteredFingerKey = null; // ピアノ復帰時に必ずスナップ再初期化させる
+  const map = DRUM_PRESETS[drumPresetKey].map;
+  const wrist = pool[0];
+  const feats = {};
+  for (const fk of Object.keys(map)) {
+    const cfg = FINGER_CONFIGS[fk];
+    const base = pool[cfg.baseIdx];
+    const tip = pool[cfg.tipIdx];
+    const dist = Math.max(Math.hypot(base.x - wrist.x, base.y - wrist.y), height * 0.05);
+    feats[fk] = { ry: (tip.y - base.y) / dist, vy: landmarkFilters[cfg.tipIdx].getVelocityY() };
+  }
+  if (hasHands && !isReacquired && !isCountingDown) {
+    const hits = drumDetector.update(feats, now);
+    for (const h of hits) {
+      drumEngine.play(map[h.finger], h.velocity);
+      drumFlash[h.finger] = now;
+      tapCount++;
+      if (tapCountVal) tapCountVal.textContent = `${tapCount}`;
+    }
+  }
+  // 指先マーカー（割り当て色。打鍵直後 150ms は大きく光る）
+  canvasCtx.save();
+  canvasCtx.font = "bold 14px sans-serif";
+  canvasCtx.textAlign = "center";
+  for (const fk of Object.keys(map)) {
+    const part = DRUM_PARTS[map[fk]];
+    const tip = pool[FINGER_CONFIGS[fk].tipIdx];
+    const hot = now - (drumFlash[fk] ?? -1e9) < 150;
+    canvasCtx.fillStyle = part.color;
+    canvasCtx.globalAlpha = hot ? 1 : 0.7;
+    canvasCtx.beginPath();
+    canvasCtx.arc(tip.x, tip.y, hot ? 26 : 14, 0, Math.PI * 2);
+    canvasCtx.fill();
+    canvasCtx.globalAlpha = 1;
+    canvasCtx.fillStyle = "#ffffff";
+    canvasCtx.strokeStyle = "#000000";
+    canvasCtx.lineWidth = 3;
+    canvasCtx.strokeText(part.label, tip.x, tip.y - 32);
+    canvasCtx.fillText(part.label, tip.x, tip.y - 32);
+  }
+  canvasCtx.restore();
+}
+
 /**
  * 手の全21ランドマークの適応平滑化描画、打鍵・リフト用特徴量の算出
  * 手首・手のひら・全指先を独立した 1 Euro Filter で常時平滑化し、ジッターと飛びを完全排除
@@ -2529,6 +2633,7 @@ function drawRawHandLandmarks(results) {
       }
       // 完全に画角から外れた場合のみフィルターと追従位置をリセット
       landmarkFilters.forEach((f) => f.reset());
+      drumDetector.reset();
       hasValidSmoothedLandmarks = false;
       lastRawLandmarks = null;
       lastTrackedWrist = null; // ★完全ロスト時は右手トラッキング位置もリセット
@@ -2555,6 +2660,12 @@ function drawRawHandLandmarks(results) {
 
   // 追従中の右手手首の生正規化座標で lastTrackedWrist を毎フレーム更新
   lastTrackedWrist = { x: landmarks[0].x, y: landmarks[0].y };
+
+  // ドラムモード: ピアノの曲進行ロジックは通さず、指ごとの独立打鍵判定へ
+  if (drumPresetKey) {
+    processDrumFrame(landmarks, hasHands, isReacquired, now, width, height);
+    return;
+  }
 
   // 演奏・描画に必要な関節点のみ独立平滑化（全21点から5点に絞りフィルタ計算負荷を約76%削減）
   if (hasHands) {
@@ -3134,6 +3245,16 @@ if (csvFileInput) {
 
     ingestCsvFiles(loadedList);
     csvFileInput.value = ""; // 連続選択可能にするためリセット
+  });
+}
+
+// ドラムモード切替ボタン（OFF → A → B → C → OFF）
+const drumModeBtn = document.getElementById("drum-mode-btn");
+if (drumModeBtn) {
+  drumModeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    ensureAudioContext();
+    cycleDrumPreset();
   });
 }
 
